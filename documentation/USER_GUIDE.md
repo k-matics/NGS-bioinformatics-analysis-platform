@@ -158,6 +158,23 @@ Variant-check files are named after both VCFs, e.g.
   carry REF/ALT, their MAPQ, how many are usable by the callers (MAPQ ≥ 20, base quality ≥ 10)
   and where else the aligner placed them (BWA `XA` tag), with the likely reason a variant is
   missing. You can pick another BAM of the sample (it must be indexed).
+* **IGV** — click a position (for example `chr1:100000`) in either table, or search a position, and an IGV panel
+  opens above the tables at that position ± 50 bp. It uses [igv.js](https://igv.org) 3.8.10 (MIT licence),
+  stored with the app in `app/static/vendor/igv/`, so it works without internet access. It shows:
+  * the reference sequence (the run's reference FASTA);
+  * the compared VCFs: baseline first, then ours;
+  * the BAM(s) behind our VCF. Tick other BAMs of the sample in the panel header to add them, for example the
+    provider's BAM next to ours, to compare read placement and MAPQ (MAPQ-0 reads are drawn hollow).
+
+  Each click moves the same viewer to the new position; you can pan and zoom as in desktop IGV. Files are read
+  in place with HTTP range requests: nothing is copied or converted. Only the run's reference and the BAM/VCF
+  files registered to the run's sample can be opened this way. Input folders are never written to, so for an
+  external file without an index next to it the panel uses an index the platform already made:
+  * **BAM:** the `.bai` made in a run folder when the BAM was used as input.
+  * **VCF:** the indexed copy the check prepared. The track label then says *copy prepared by this check (its
+    regions only)*.
+
+  A BAM with no index anywhere is listed in grey as *no index file*.
 
 **Worked example — a variant inside the chr11 region duplicated by `chr11_KI270721v1_random`**
 (called homozygous by the provider with good quality; not in our VCF): every read in our BAM

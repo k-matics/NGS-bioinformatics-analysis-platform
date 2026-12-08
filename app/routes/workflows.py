@@ -231,7 +231,10 @@ def variant_check(run_id):
         qtsv = (step.outputs or {}).get("query_only_tsv")
         if qtsv and Path(qtsv).is_file():
             ours_only = match_locus(read_rows(Path(qtsv)), locus, window)
+    from ..services.igv_service import igv_tracks
+    igv = igv_tracks(run)
     return render_template("workflows/variant_check.html", run=run, s=step.summary, rows=view_rows[(page - 1) * per:page * per],
+                           igv=igv,
                            q=request.args.get("q", ""), near=window, locus=locus, search_error=search_error,
                            ours_only=ours_only,
                            n=len(view_rows), page=page, pages=pages, columns=COLUMNS, labels=STATUS_LABELS,
@@ -259,6 +262,40 @@ def variant_check_csv(run_id):
     w.writerows(view_rows)
     return Response(buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename={run_id}_variant_check.csv"})
+
+
+# ------------------------------------------------------------------ IGV (igv.js) file serving
+def _send_range(path: Path):
+    """Send a file with HTTP byte-range support (igv.js reads BAM/VCF/FASTA in pieces)."""
+    return send_file(path, mimetype="application/octet-stream", conditional=True, max_age=0)
+
+
+@bp.route("/<run_id>/igv/ref/<kind>")
+def igv_reference(run_id, kind):
+    from ..services.igv_service import index_for
+    run = _get_run(run_id)
+    if run.reference is None or kind not in ("fasta", "fai"):
+        abort(404)
+    fasta = Path(run.reference.fasta_path)
+    path = fasta if kind == "fasta" else index_for(fasta, "fasta")
+    if path is None or not path.is_file():
+        abort(404)
+    return _send_range(path)
+
+
+@bp.route("/<run_id>/igv/file/<int:file_id>/<kind>")
+def igv_file(run_id, file_id, kind):
+    """Only BAM/VCF files registered to this run's sample, and their index files."""
+    from ..services.igv_service import resolve, run_file
+    run = _get_run(run_id)
+    f = run_file(run, file_id)
+    if f is None or kind not in ("data", "index"):
+        abort(404)
+    data, index, _ = resolve(run, f)
+    path = data if kind == "data" else index
+    if path is None or not path.is_file():
+        abort(404)
+    return _send_range(path)
 
 
 @bp.route("/<run_id>/variant-check/site")

@@ -70,6 +70,23 @@
   </div>
 </form>
 
+{# ---------------------------------------------------------------- IGV viewer (igv.js) #}
+<div class="card mb-3" id="igv-card" hidden>
+  <div class="card-header py-1 d-flex flex-wrap align-items-center gap-3 small">
+    <strong><i class="bi bi-eye"></i> IGV</strong> <code id="igv-locus"></code>
+    <span class="text-secondary">Reference: {{ igv.reference.name }}</span>
+    {% for t in igv.bams %}
+      <label class="form-check form-check-inline mb-0" title="{{ t.file }}{% if t.problem %} — {{ t.problem }}{% endif %}">
+        <input class="form-check-input igv-bam" type="checkbox" value="{{ t.id }}" {% if t.default %}checked{% endif %} {% if not t.usable %}disabled{% endif %}>
+        <span class="form-check-label">BAM: {{ t.name }}{% if t.problem %} <span class="text-danger">({{ t.problem }})</span>{% endif %}</span>
+      </label>
+    {% endfor %}
+    <button type="button" class="btn btn-sm btn-outline-secondary py-0 ms-auto" id="igv-close">Close</button>
+  </div>
+  <div class="card-body p-1"><div id="igv-div"></div>
+    <div class="small text-danger px-2" id="igv-error"></div></div>
+</div>
+
 {% if locus %}
 <div class="alert {{ 'alert-info' if n or ours_only else 'alert-warning' }} small py-2">
   Search <code>{{ locus.chrom }}:{{ locus.start }}{% if locus.end != locus.start %}-{{ locus.end }}{% endif %}{% if locus.ref %} {{ locus.ref }}&gt;{{ locus.alt }}{% endif %}</code>{% if near %} ± {{ near }} bp{% endif %}:
@@ -81,7 +98,7 @@
 <div class="fw-semibold small">In our VCF (PASS) but not in the baseline</div>
 <div class="table-responsive"><table class="table table-sm small mb-3">
   <thead class="table-light"><tr><th>Variant</th><th>Type</th><th>GT</th><th>QUAL</th><th>DP</th><th>AD</th><th>VAF</th><th>GQ</th><th>MQ</th><th>FILTER</th></tr></thead>
-  <tbody>{% for r in ours_only %}<tr><td><code>{{ r.CHROM }}:{{ r.POS }}</code> {{ r.REF[:12] }}&gt;{{ r.ALT[:12] }}</td><td>{{ r.TYPE }}</td>
+  <tbody>{% for r in ours_only %}<tr><td><button type="button" class="btn btn-link btn-sm p-0 igv-go font-monospace" data-chrom="{{ r.CHROM }}" data-pos="{{ r.POS }}" title="Show this region in IGV">{{ r.CHROM }}:{{ r.POS }}</button> {{ r.REF[:12] }}&gt;{{ r.ALT[:12] }}</td><td>{{ r.TYPE }}</td>
     <td>{{ r.Q_GT }}</td><td>{{ r.Q_QUAL }}</td><td>{{ r.Q_DP }}</td><td>{{ r.Q_AD_REF }},{{ r.Q_AD_ALT }}</td><td>{{ r.Q_VAF }}</td><td>{{ r.Q_GQ }}</td><td>{{ r.Q_MQ }}</td><td>{{ r.Q_FILTER }}</td></tr>{% endfor %}</tbody>
 </table></div>
 {% endif %}
@@ -98,7 +115,7 @@
   <tbody>
   {% for r in rows %}
     <tr>
-      <td class="text-nowrap"><code>{{ r.CHROM }}:{{ r.POS }}</code> {{ r.REF[:12] }}&gt;{{ r.ALT[:12] }}</td><td>{{ r.TYPE }}</td>
+      <td class="text-nowrap"><button type="button" class="btn btn-link btn-sm p-0 igv-go font-monospace" data-chrom="{{ r.CHROM }}" data-pos="{{ r.POS }}" title="Show this region in IGV">{{ r.CHROM }}:{{ r.POS }}</button> {{ r.REF[:12] }}&gt;{{ r.ALT[:12] }}</td><td>{{ r.TYPE }}</td>
       <td><span class="badge text-bg-{{ {'found_pass':'success','found_filtered':'warning','found_ref_gt':'info','found_other_repr':'primary','nearby':'secondary','not_called':'danger'}[r.STATUS] }}">{{ r.STATUS }}</span></td>
       <td>{{ r.GT_MATCH }}</td>
       <td class="border-start">{{ r.B_GT }}</td><td>{{ r.B_QUAL }}</td><td>{{ r.B_DP }}</td><td>{{ r.B_AD_REF }},{{ r.B_AD_ALT }}</td><td>{{ r.B_VAF }}</td><td>{{ r.B_GQ }}</td><td class="{{ 'text-danger fw-semibold' if r.B_MQ and r.B_MQ|float < 20 }}">{{ r.B_MQ }}</td><td>{{ r.B_FILTER }}</td>
@@ -110,4 +127,56 @@
   </tbody>
 </table>
 </div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='vendor/igv/igv.min.js') }}"></script>
+<script>
+(() => {
+  const cfg = {{ {
+    'refOk': igv.reference.usable, 'refName': igv.reference.name,
+    'fasta': url_for('workflows.igv_reference', run_id=run.run_id, kind='fasta'),
+    'fai': url_for('workflows.igv_reference', run_id=run.run_id, kind='fai'),
+    'vcfs': igv.vcfs, 'bams': igv.bams,
+    'file': url_for('workflows.igv_file', run_id=run.run_id, file_id=0, kind='KIND'),
+  }|tojson }};
+  const fileUrl = (id, kind) => cfg.file.replace('/0/KIND', `/${id}/${kind}`);
+  const card = document.getElementById('igv-card'), err = document.getElementById('igv-error');
+  let browser = null, pending = null;
+  const bamTrack = (t) => ({type: 'alignment', format: 'bam', name: 'BAM: ' + t.name, url: fileUrl(t.id, 'data'),
+                            indexURL: fileUrl(t.id, 'index'), height: 300, showSoftClips: false});
+  const vcfTrack = (t) => ({type: 'variant', format: 'vcf',
+                            name: (t.baseline ? 'Baseline: ' : 'Ours: ') + t.name + (t.note ? ` (${t.note})` : ''),
+                            url: fileUrl(t.id, 'data'), indexURL: fileUrl(t.id, 'index'), displayMode: 'EXPANDED'});
+  async function show(chrom, pos) {
+    const locus = `${chrom}:${Math.max(1, pos - 50)}-${pos + 50}`;
+    document.getElementById('igv-locus').textContent = `${chrom}:${pos}`;
+    card.hidden = false; err.textContent = '';
+    card.scrollIntoView({behavior: 'smooth', block: 'start'});
+    if (!cfg.refOk) { err.textContent = 'The reference FASTA or its .fai index is missing — IGV cannot be shown.'; return; }
+    if (browser) { browser.search(locus); return; }
+    if (pending) { await pending; browser.search(locus); return; }
+    const tracks = cfg.vcfs.filter((t) => t.usable).map(vcfTrack)
+      .concat(cfg.bams.filter((t) => t.default).map(bamTrack));
+    pending = igv.createBrowser(document.getElementById('igv-div'), {
+      reference: {id: cfg.refName, name: cfg.refName, fastaURL: cfg.fasta, indexURL: cfg.fai},
+      locus, tracks, showCenterGuide: true,
+    }).then((b) => { browser = b; }).catch((e) => { err.textContent = 'IGV could not start: ' + e; });
+    await pending;
+    const skipped = cfg.vcfs.filter((t) => !t.usable).map((t) => `${t.name} (${t.problem})`);
+    if (skipped.length) err.textContent = 'Not shown: ' + skipped.join(', ');
+  }
+  document.querySelectorAll('.igv-go').forEach((b) =>
+    b.addEventListener('click', () => show(b.dataset.chrom, parseInt(b.dataset.pos, 10))));
+  document.querySelectorAll('.igv-bam').forEach((c) => c.addEventListener('change', async () => {
+    if (!browser) return;
+    const t = cfg.bams.find((x) => String(x.id) === c.value);
+    try {
+      if (c.checked) await browser.loadTrack(bamTrack(t));
+      else browser.removeTrackByName('BAM: ' + t.name);
+    } catch (e) { err.textContent = 'Could not load ' + t.name + ': ' + e; }
+  }));
+  document.getElementById('igv-close').addEventListener('click', () => { card.hidden = true; });
+  {% if locus %}show({{ locus.chrom|tojson }}, {{ locus.start }});   // a searched position opens in IGV{% endif %}
+})();
+</script>
 {% endblock %}
